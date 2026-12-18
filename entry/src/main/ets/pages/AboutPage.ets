@@ -72,6 +72,7 @@ export struct AboutPage {
           .margin({ top: 12 })
         }
         .width('100%')
+        .constraintSize({ maxWidth: $r('sys.float.breakpoint_horizontal_s') })
         .padding({ left: 16, right: 16, bottom: 24 })
       }
       .scrollBar(BarState.Off)
@@ -95,6 +96,7 @@ export struct AboutPage {
           materialLevel: hdsMaterial.MaterialLevel.ADAPTIVE
         }
       },
+      enableHoverMode: true,
       avoidLayoutSafeArea: true,
       enableComponentSafeArea: true
     })

@@ -7,6 +7,7 @@ import { formatGroups } from '../services/OtpEngine';
 @Component
 export struct OtpCard {
   @Prop account: OtpAccount;
+  @Prop reserveNote: boolean = false;
   @Prop code: string = '------';
   @Prop remaining: number = 30;
   onRefresh?: () => void;
@@ -46,7 +47,11 @@ export struct OtpCard {
 
         Row() {
           Text(formatGroups(this.code))
-            .fontSize(40)
+            .maxLines(1)
+            .minFontSize($r('sys.float.Body_L'))
+            .maxFontSize($r('sys.float.Display_S'))
+            .lineHeight($r('sys.float.Display_M'))
+            .margin({ right: $r('sys.float.padding_level4') })
             .fontWeight(FontWeight.Bold)
             .fontFamily('HarmonyOS Sans Condensed')
             .fontColor(this.codeColor())
@@ -69,8 +74,8 @@ export struct OtpCard {
         .margin({ top: 8 })
         .width('100%')
 
-        if (this.account.note.length > 0) {
-          Text(this.account.note)
+        if (this.account.note.length > 0 || this.reserveNote) {
+          Text(this.account.note || ' ')
             .fontSize($r('sys.float.Body_M'))
             .fontColor($r('sys.color.font_secondary'))
             .maxLines(1)

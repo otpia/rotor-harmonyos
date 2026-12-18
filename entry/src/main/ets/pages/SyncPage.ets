@@ -139,6 +139,7 @@ export struct SyncPage {
   private askTurnOff(): void {
     try {
       this.getUIContext().showAlertDialog({
+        enableHoverMode: true,
         message: $r('app.string.sync_disable_confirm'),
         systemMaterial: dialogMaterial(),
         primaryButton: {
@@ -180,6 +181,7 @@ export struct SyncPage {
   private showGuide(): void {
     try {
       this.getUIContext().showAlertDialog({
+        enableHoverMode: true,
         message: $r('app.string.sync_enable_dialog'),
         systemMaterial: dialogMaterial(),
         primaryButton: {
@@ -313,6 +315,7 @@ export struct SyncPage {
             .padding({ left: 16, right: 16, top: 4 })
         }
         .width('100%')
+        .constraintSize({ maxWidth: $r('sys.float.breakpoint_horizontal_s') })
         .padding({ left: 16, right: 16, top: 12, bottom: 24 })
       }
       .scrollBar(BarState.Off)
@@ -336,6 +339,7 @@ export struct SyncPage {
           materialLevel: hdsMaterial.MaterialLevel.ADAPTIVE
         }
       },
+      enableHoverMode: true,
       avoidLayoutSafeArea: true,
       enableComponentSafeArea: true
     })

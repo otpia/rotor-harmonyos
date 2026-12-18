@@ -205,6 +205,98 @@ export struct EditPage {
       .margin({ left: indent, right: 16 })
   }
 
+  @Builder AccountFields() {
+    Column({ space: $r('sys.float.padding_level6') }) {
+      Column() {
+        this.InputRow($r('app.string.label_name'), this.account.name, InputType.Normal, (v: string) => {
+          this.account.name = v;
+        })
+        this.RowDivider(16 + LABEL_WIDTH)
+        this.InputRow($r('app.string.label_note'), this.account.note, InputType.Normal, (v: string) => {
+          this.account.note = v;
+        })
+      }
+      .cardStyle()
+
+      Column() {
+        this.InputRow($r('app.string.label_secret'), this.secret, InputType.Normal, (v: string) => {
+          this.secret = v;
+        })
+      }
+      .cardStyle()
+    }
+    .width('100%')
+  }
+
+  @Builder CodeSettings() {
+    Column({ space: $r('sys.float.padding_level6') }) {
+      Column() {
+        this.SelectRow($r('app.string.label_type'), this.typeOptions(),
+          this.account.type === OtpType.TOTP ? 0 : 1,
+          this.account.type === OtpType.TOTP ? $r('app.string.type_totp') : $r('app.string.type_hotp'),
+          (i: number) => {
+            this.account.type = i === 1 ? OtpType.HOTP : OtpType.TOTP;
+          })
+        if (this.account.type === OtpType.HOTP) {
+          this.RowDivider(16)
+          this.InputRow($r('app.string.label_counter'), String(this.account.counter), InputType.Number,
+            (v: string) => {
+              const n = parseInt(v);
+              this.account.counter = isNaN(n) ? 0 : n;
+            })
+        }
+      }
+      .cardStyle()
+
+      Column() {
+        Row() {
+          Text($r('app.string.advanced_options'))
+            .fontSize($r('sys.float.Body_L'))
+            .fontColor($r('sys.color.font_primary'))
+            .layoutWeight(1)
+          SymbolGlyph(this.advancedOpen ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
+            .fontSize(20)
+            .fontColor([$r('sys.color.icon_secondary')])
+        }
+        .width('100%')
+        .height(ROW_HEIGHT)
+        .padding({ left: 16, right: 16 })
+        .alignItems(VerticalAlign.Center)
+        .onClick(() => {
+          this.getUIContext().animateTo({ duration: 200 }, () => {
+            this.advancedOpen = !this.advancedOpen;
+          });
+        })
+
+        if (this.advancedOpen) {
+          this.RowDivider(16)
+          this.SelectRow($r('app.string.label_period'), this.periodOptions(),
+            this.indexOrZero(PERIODS, this.account.period),
+            getString(this.ctx(), 'period_seconds', this.account.period),
+            (i: number) => {
+              this.account.period = PERIODS[i];
+            })
+          this.RowDivider(16)
+          this.SelectRow($r('app.string.label_digits'), this.digitsOptions(),
+            this.indexOrZero(DIGITS, this.account.digits),
+            getString(this.ctx(), 'digits_count', this.account.digits),
+            (i: number) => {
+              this.account.digits = DIGITS[i];
+            })
+          this.RowDivider(16)
+          this.SelectRow($r('app.string.label_algorithm'), this.algorithmOptions(),
+            Math.max(0, ALGORITHMS.indexOf(this.account.algorithm)),
+            this.account.algorithm,
+            (i: number) => {
+              this.setAlgorithm(i);
+            })
+        }
+      }
+      .cardStyle()
+    }
+    .width('100%')
+  }
+
   build() {
     HdsNavDestination() {
       Scroll(this.scroller) {
@@ -224,90 +316,26 @@ export struct EditPage {
           }
           .margin({ top: 12 })
 
-          Column() {
-            this.InputRow($r('app.string.label_name'), this.account.name, InputType.Normal, (v: string) => {
-              this.account.name = v;
-            })
-            this.RowDivider(16 + LABEL_WIDTH)
-            this.InputRow($r('app.string.label_note'), this.account.note, InputType.Normal, (v: string) => {
-              this.account.note = v;
-            })
-          }
-          .cardStyle()
-
-          Column() {
-            this.InputRow($r('app.string.label_secret'), this.secret, InputType.Normal, (v: string) => {
-              this.secret = v;
-            })
-          }
-          .cardStyle()
-
-          Column() {
-            this.SelectRow($r('app.string.label_type'), this.typeOptions(),
-              this.account.type === OtpType.TOTP ? 0 : 1,
-              this.account.type === OtpType.TOTP ? $r('app.string.type_totp') : $r('app.string.type_hotp'),
-              (i: number) => {
-                this.account.type = i === 1 ? OtpType.HOTP : OtpType.TOTP;
-              })
-            if (this.account.type === OtpType.HOTP) {
-              this.RowDivider(16)
-              this.InputRow($r('app.string.label_counter'), String(this.account.counter), InputType.Number,
-                (v: string) => {
-                  const n = parseInt(v);
-                  this.account.counter = isNaN(n) ? 0 : n;
-                })
+          GridRow({
+            columns: { xs: 1, sm: 1, md: 2, lg: 2 },
+            gutter: { x: $r('sys.float.padding_level8'), y: $r('sys.float.padding_level6') }
+          }) {
+            GridCol() {
+              this.AccountFields()
+            }
+            GridCol() {
+              this.CodeSettings()
             }
           }
-          .cardStyle()
-
-          Column() {
-            Row() {
-              Text($r('app.string.advanced_options'))
-                .fontSize($r('sys.float.Body_L'))
-                .fontColor($r('sys.color.font_primary'))
-                .layoutWeight(1)
-              SymbolGlyph(this.advancedOpen ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
-                .fontSize(20)
-                .fontColor([$r('sys.color.icon_secondary')])
-            }
-            .width('100%')
-            .height(ROW_HEIGHT)
-            .padding({ left: 16, right: 16 })
-            .alignItems(VerticalAlign.Center)
-            .onClick(() => {
-              this.getUIContext().animateTo({ duration: 200 }, () => {
-                this.advancedOpen = !this.advancedOpen;
-              });
-            })
-
-            if (this.advancedOpen) {
-              this.RowDivider(16)
-              this.SelectRow($r('app.string.label_period'), this.periodOptions(),
-                this.indexOrZero(PERIODS, this.account.period),
-                getString(this.ctx(), 'period_seconds', this.account.period),
-                (i: number) => {
-                  this.account.period = PERIODS[i];
-                })
-              this.RowDivider(16)
-              this.SelectRow($r('app.string.label_digits'), this.digitsOptions(),
-                this.indexOrZero(DIGITS, this.account.digits),
-                getString(this.ctx(), 'digits_count', this.account.digits),
-                (i: number) => {
-                  this.account.digits = DIGITS[i];
-                })
-              this.RowDivider(16)
-              this.SelectRow($r('app.string.label_algorithm'), this.algorithmOptions(),
-                Math.max(0, ALGORITHMS.indexOf(this.account.algorithm)),
-                this.account.algorithm,
-                (i: number) => {
-                  this.setAlgorithm(i);
-                })
-            }
-          }
-          .cardStyle()
+          .alignItems(ItemAlign.Start)
         }
         .width('100%')
-        .padding({ left: 16, right: 16, bottom: 24 })
+        .constraintSize({ maxWidth: $r('sys.float.breakpoint_horizontal_m') })
+        .padding({
+          left: $r('sys.float.padding_level8'),
+          right: $r('sys.float.padding_level8'),
+          bottom: $r('sys.float.padding_level12')
+        })
       }
       .scrollBar(BarState.Off)
       .align(Alignment.Top)
@@ -341,6 +369,7 @@ export struct EditPage {
           materialLevel: hdsMaterial.MaterialLevel.ADAPTIVE
         }
       },
+      enableHoverMode: true,
       avoidLayoutSafeArea: true,
       enableComponentSafeArea: true
     })
@@ -348,10 +377,11 @@ export struct EditPage {
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .bindSheet($$this.iconSheetOpen, this.IconSheet(), {
       systemMaterial: new uiMaterial.ImmersiveMaterial({ style: uiMaterial.ImmersiveStyle.ULTRA_THICK }),
-      detents: [SheetSize.LARGE],
+      height: SheetSize.LARGE,
       title: { title: $r('app.string.icon_picker_title') },
       showClose: true,
-      preferType: SheetType.BOTTOM
+      preferType: SheetType.CENTER,
+      enableHoverMode: true
     })
   }
 }

@@ -33,6 +33,7 @@ const LIST_END_OFFSET = 108;
 @Component
 export struct ManagePage {
   @Consume('pathStack') pathStack: NavPathStack;
+  @Consume('accountColumns') accountColumns: number;
   @State accounts: OtpAccount[] = [];
   @State selected: Record<string, boolean> = {};
   @State busy: boolean = false;
@@ -132,6 +133,7 @@ export struct ManagePage {
     }
     try {
       this.getUIContext().showAlertDialog({
+        enableHoverMode: true,
         message: message,
         systemMaterial: new uiMaterial.ImmersiveMaterial({ style: uiMaterial.ImmersiveStyle.ULTRA_THICK }),
         primaryButton: {
@@ -358,17 +360,22 @@ export struct ManagePage {
           }
           .width('100%')
           .height('100%')
-          .padding({ left: 16, right: 16 })
+          .lanes(this.accountColumns, $r('sys.float.padding_level12'))
+          .padding({
+            left: this.accountColumns > 1 ? $r('sys.float.padding_level12') : $r('sys.float.padding_level8'),
+            right: this.accountColumns > 1 ? $r('sys.float.padding_level12') : $r('sys.float.padding_level8')
+          })
           .scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
           .contentEndOffset(LIST_END_OFFSET)
           .clipContent(ContentClipMode.SAFE_AREA)
           .bindSheet($$this.pwdSheetOpen, this.PwdSheet(), {
             systemMaterial: new uiMaterial.ImmersiveMaterial({ style: uiMaterial.ImmersiveStyle.ULTRA_THICK }),
-            detents: [SheetSize.FIT_CONTENT],
+            height: SheetSize.FIT_CONTENT,
             title: { title: $r('app.string.export_password_hint') },
             showClose: true,
-            preferType: SheetType.BOTTOM
+            preferType: SheetType.CENTER,
+            enableHoverMode: true
           })
         }
         .tabBar(this.DeleteTab())
@@ -417,6 +424,7 @@ export struct ManagePage {
           materialLevel: hdsMaterial.MaterialLevel.ADAPTIVE
         }
       },
+      enableHoverMode: true,
       avoidLayoutSafeArea: true,
       enableComponentSafeArea: true
     })

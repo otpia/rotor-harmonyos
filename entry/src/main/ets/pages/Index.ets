@@ -40,6 +40,8 @@ const ROUTE_SYNC = 'sync';
 const SEARCH_ID = 'rotor_search_input';
 // 底部悬浮栏高度加留白，列表末尾预留，避免最后一项被遮挡
 const LIST_END_OFFSET = 108;
+const TWO_COLUMNS_MIN_WIDTH = 600;
+const THREE_COLUMNS_MIN_WIDTH = 960;
 // 列表左右留白下限
 const LIST_SIDE_MARGIN = 16;
 // 拖拽浮起时框架固定把 ListItem 放大 1.05 倍，宽屏下留白需随列表宽度加大，保证浮起后卡片离屏幕边缘至少 8vp
@@ -74,12 +76,15 @@ function liftHaptic(): void {
 @Component
 struct Index {
   @Provide('pathStack') pathStack: NavPathStack = new NavPathStack();
+  @Provide('accountColumns') accountColumns: number = 1;
   @State accounts: OtpAccount[] = [];
+  @State hasNotes: boolean = false;
   @State codes: Record<string, CodeState> = {};
   @State query: string = '';
   @State importSheetOpen: boolean = false;
   @State searchMode: boolean = false;
-  @State listWidth: number = 0;
+  @State cardMargin: Length = LIST_SIDE_MARGIN;
+  @State mountedSwipeActions: Set<CustomBuilder> = new Set<CustomBuilder>();
   @StorageProp('bottomSafeAreaPx') bottomSafeAreaPx: number = 0;
   private listScroller: ListScroller = new ListScroller();
   private tabsController: HdsTabsController = new HdsTabsController();
@@ -144,6 +149,7 @@ struct Index {
         return;
       }
       this.getUIContext().showAlertDialog({
+        enableHoverMode: true,
         title: $r('app.string.sync_prompt_title'),
         message: $r('app.string.sync_prompt_message'),
         systemMaterial: dialogMaterial(),
@@ -168,6 +174,7 @@ struct Index {
     try {
       const ctx = this.ctx();
       this.accounts = await OtpAccountStore.listAll(ctx);
+      this.hasNotes = this.accounts.some((a: OtpAccount) => a.note.length > 0);
       await this.tick(Date.now(), true);
     } catch (e) {
       console.error('[Index.refresh]', e);
@@ -253,10 +260,19 @@ struct Index {
     }
   }
 
-  // 浮起后卡片每侧超出 `(列表宽 - 2 * 留白) * (LIFT_SCALE - 1) / 2`，据此反解留白
-  private sideMargin(): number {
-    const m = (LIFT_EDGE_GAP + this.listWidth * (LIFT_SCALE - 1) / 2) / LIFT_SCALE;
-    return Math.max(LIST_SIDE_MARGIN, Math.ceil(m));
+  private updateLayout(width: number): void {
+    const columns = width >= THREE_COLUMNS_MIN_WIDTH ? 3 : (width >= TWO_COLUMNS_MIN_WIDTH ? 2 : 1);
+    if (columns !== this.accountColumns) {
+      this.closeSwipeActions();
+      this.accountColumns = columns;
+    }
+    // 多列时列表两侧另有内边距，卡片外边距各占半个列间距
+    if (columns > 1) {
+      this.cardMargin = $r('sys.float.padding_level6');
+    } else {
+      const m = (LIFT_EDGE_GAP + width * (LIFT_SCALE - 1) / 2) / LIFT_SCALE;
+      this.cardMargin = Math.max(LIST_SIDE_MARGIN, Math.ceil(m));
+    }
   }
 
   // 拖拽排序按 id 定位，兼容搜索过滤后的可见索引
@@ -313,12 +329,13 @@ struct Index {
   private askDelete(a: OtpAccount): void {
     try {
       this.getUIContext().showAlertDialog({
+        enableHoverMode: true,
         message: getString(this.ctx(), 'delete_confirm_message', a.name),
         systemMaterial: dialogMaterial(),
         primaryButton: {
           value: $r('app.string.btn_cancel'),
           action: () => {
-            this.listScroller.closeAllSwipeActions();
+            this.closeSwipeActions();
           }
         },
         secondaryButton: {
@@ -329,7 +346,7 @@ struct Index {
           }
         },
         cancel: () => {
-          this.listScroller.closeAllSwipeActions();
+          this.closeSwipeActions();
         }
       });
     } catch (e) {
@@ -359,6 +376,7 @@ struct Index {
     }
     try {
       this.getUIContext().showAlertDialog({
+        enableHoverMode: true,
         title: $r('app.string.menu_deduplicate'),
         message: getString(this.ctx(), 'deduplicate_confirm', ids.size),
         systemMaterial: dialogMaterial(),
@@ -397,10 +415,17 @@ struct Index {
 
   private onReturnHome(): void {
     this.refresh();
+    this.closeSwipeActions();
+  }
+
+  private closeSwipeActions(): void {
+    if (this.accounts.length === 0) {
+      return;
+    }
     try {
       this.listScroller.closeAllSwipeActions();
     } catch (e) {
-      console.error('[Index.onReturnHome]', e);
+      console.error('[Index.closeSwipeActions]', e);
     }
   }
 
@@ -662,6 +687,7 @@ struct Index {
       })
     }
     .height(56)
+    .constraintSize({ maxWidth: $r('sys.float.breakpoint_horizontal_s') })
     .margin({
       left: 16,
       right: 16,
@@ -744,18 +770,35 @@ struct Index {
     .padding({ left: 12 })
   }
 
-  @Builder CardBuilder(a: OtpAccount) {
-    OtpCard({
-      account: a,
-      code: this.codes[a.id] ? this.codes[a.id].code : '------',
-      remaining: this.codes[a.id] ? this.codes[a.id].remaining : a.period,
-      onRefresh: () => {
-        this.refreshHotp(a);
-      }
-    })
-      .onClick(() => {
-        this.copy(a);
+  @Builder AccountItem(a: OtpAccount, actions: CustomBuilder) {
+    ListItem() {
+      OtpCard({
+        account: a,
+        reserveNote: this.accountColumns > 1 && this.hasNotes,
+        code: this.codes[a.id] ? this.codes[a.id].code : '------',
+        remaining: this.codes[a.id] ? this.codes[a.id].remaining : a.period,
+        onRefresh: () => {
+          this.refreshHotp(a);
+        }
       })
+        .onClick(() => {
+          this.copy(a);
+        })
+    }
+    .borderRadius($r('sys.float.corner_radius_level8'))
+    .clip(this.accountColumns > 1)
+    .margin({ left: this.cardMargin, right: this.cardMargin })
+    // 列表项先初始化全方向拖拽，再启用横滑操作
+    .onAppear(() => {
+      this.mountedSwipeActions.add(actions);
+    })
+    .onDisAppear(() => {
+      this.mountedSwipeActions.delete(actions);
+    })
+    .swipeAction({
+      end: this.mountedSwipeActions.has(actions) ? actions : undefined,
+      edgeEffect: SwipeEdgeEffect.None
+    })
   }
 
   @Builder ListArea() {
@@ -775,20 +818,8 @@ struct Index {
     } else {
       List({ space: 12, scroller: this.listScroller }) {
         ForEach(this.filtered(), (a: OtpAccount) => {
-          ListItem() {
-            this.CardBuilder(a)
-          }
-          // 拖拽浮起时框架把 ListItem 放大并按其圆角画阴影：圆角需与卡片一致，
-          // 左右留白放在 ListItem 上而不是 List 的 padding，否则放大后的卡片会被 List 内容区裁掉
-          .borderRadius($r('sys.float.corner_radius_level8'))
-          .margin({ left: this.sideMargin(), right: this.sideMargin() })
-          .swipeAction({
-            end: {
-              builder: () => {
-                this.SwipeActions(a);
-              }
-            },
-            edgeEffect: SwipeEdgeEffect.None
+          this.AccountItem(a, () => {
+            this.SwipeActions(a);
           })
         }, (a: OtpAccount) => `${a.id}:${a.updatedAt}`)
           .onMove((from: number, to: number) => {
@@ -801,13 +832,15 @@ struct Index {
       }
       .width('100%')
       .height('100%')
+      .lanes(this.accountColumns)
+      .padding({
+        left: this.accountColumns > 1 ? $r('sys.float.padding_level6') : 0,
+        right: this.accountColumns > 1 ? $r('sys.float.padding_level6') : 0
+      })
       .scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
       .contentEndOffset(LIST_END_OFFSET)
       .clipContent(ContentClipMode.SAFE_AREA)
-      .onAreaChange((_old: Area, area: Area) => {
-        this.listWidth = Number(area.width);
-      })
     }
   }
 
@@ -866,6 +899,11 @@ struct Index {
       .height('100%')
     }
     .mode(NavigationMode.Stack)
+    .onSizeChange((previous, size) => {
+      if (size.width !== previous.width) {
+        this.updateLayout(Number(size.width));
+      }
+    })
     .backgroundColor($r('sys.color.background_secondary'))
     .titleMode(HdsNavigationTitleMode.FREE)
     .hideBackButton(true)
@@ -893,6 +931,7 @@ struct Index {
           materialLevel: hdsMaterial.MaterialLevel.ADAPTIVE
         }
       },
+      enableHoverMode: true,
       avoidLayoutSafeArea: true,
       enableComponentSafeArea: true
     })
@@ -901,10 +940,11 @@ struct Index {
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .bindSheet($$this.importSheetOpen, this.ImportSheet(), {
       systemMaterial: dialogMaterial(),
-      detents: [SheetSize.FIT_CONTENT],
+      height: SheetSize.FIT_CONTENT,
       title: { title: $r('app.string.import_password_hint') },
       showClose: true,
-      preferType: SheetType.BOTTOM
+      preferType: SheetType.CENTER,
+      enableHoverMode: true
     })
   }
 }
