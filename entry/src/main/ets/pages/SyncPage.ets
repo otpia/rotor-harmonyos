@@ -9,6 +9,10 @@ import { getString } from '../utils/I18n';
 const CLOUD_SETTINGS_LINK = 'hicloud://cloudDrive/getInfo?path=MainActivity';
 const ROW_HEIGHT = 56;
 
+export interface SyncParams {
+  startSync: boolean;
+}
+
 function dialogMaterial(): uiMaterial.ImmersiveMaterial {
   return new uiMaterial.ImmersiveMaterial({ style: uiMaterial.ImmersiveStyle.ULTRA_THICK });
 }
@@ -16,6 +20,7 @@ function dialogMaterial(): uiMaterial.ImmersiveMaterial {
 // 云同步：状态、开关、立即同步、跳转系统云空间
 @Component
 export struct SyncPage {
+  params: SyncParams = { startSync: false };
   @State status: CloudSyncStatus = CloudSyncService.status();
   @State switchOn: boolean = CloudSyncService.isEnabled();
   @State busy: boolean = false;
@@ -26,6 +31,10 @@ export struct SyncPage {
     this.unsubStatus = CloudSyncService.onStatusChange((s: CloudSyncStatus) => {
       this.status = s;
     });
+    if (this.params.startSync && !this.switchOn) {
+      this.switchOn = true;
+      this.turnOn();
+    }
   }
 
   aboutToDisappear(): void {

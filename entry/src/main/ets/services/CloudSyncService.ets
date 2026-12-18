@@ -27,6 +27,7 @@ export const CODE_FAILED = -1;
 const PREFS_NAME = 'rotor_settings';
 const KEY_ENABLED = 'cloudSyncEnabled';
 const KEY_LAST_SYNC = 'lastSyncAt';
+const KEY_PROMPT_SHOWN = 'syncPromptShown';
 const KEY_GUIDE_SHOWN = 'syncGuideShown';
 // 上次同步成功后 30 秒内不再自动触发，避免被云端限流
 const DEBOUNCE_MS = 30000;
@@ -75,8 +76,9 @@ class CloudSync {
   private net: connection.NetConnection | null = null;
   private statusListeners: Set<StatusListener> = new Set();
   private changeListeners: Set<ChangeListener> = new Set();
+  private cloudChanges: Promise<void> = Promise.resolve();
   private cloudObserver: (accounts: Array<string>) => void = (_accounts: Array<string>) => {
-    this.emitChange();
+    this.applyCloudChanges();
   };
 
   status(): CloudSyncStatus {
@@ -112,13 +114,14 @@ class CloudSync {
     };
   }
 
-  // 冷启动调用一次：按持久化的开关状态重新下发分布式表配置，开启时同步一次
-  async init(ctx: common.Context): Promise<void> {
+  // 冷启动时恢复同步配置，返回本次启动是否需要询问用户
+  async init(ctx: common.Context): Promise<boolean> {
     if (this.inited) {
       this.emitStatus();
-      return;
+      return false;
     }
     this.inited = true;
+    let prompt = false;
     try {
       const p = await this.prefsOf(ctx);
       this.enabled = p.getSync(KEY_ENABLED, false) as boolean;
@@ -136,12 +139,17 @@ class CloudSync {
       } else if (turnedOff) {
         await store.setDistributedTables([ACCOUNT_TABLE], relationalStore.DistributedType.DISTRIBUTED_CLOUD,
           offConfig());
+      } else if (!p.getSync(KEY_PROMPT_SHOWN, false)) {
+        p.putSync(KEY_PROMPT_SHOWN, true);
+        await p.flush();
+        prompt = true;
       }
     } catch (e) {
       console.error('[CloudSyncService.init]', JSON.stringify(e));
       this.code = CODE_FAILED;
     }
     this.emitStatus();
+    return prompt;
   }
 
   async enable(ctx: common.Context): Promise<void> {
@@ -256,7 +264,7 @@ class CloudSync {
     if (code === relationalStore.ProgressCode.SUCCESS) {
       this.lastSyncAt = Date.now();
       this.saveLastSync(ctx, this.lastSyncAt);
-      this.emitChange();
+      this.applyCloudChanges();
     }
     this.emitStatus();
   }
@@ -275,9 +283,20 @@ class CloudSync {
     });
   }
 
-  private emitChange(): void {
-    this.changeListeners.forEach((cb: ChangeListener) => {
-      cb();
+  // 云端变更通知与同步完成回调可能相继到达，串行合并后再刷新页面
+  private applyCloudChanges(): void {
+    this.cloudChanges = this.cloudChanges.then(async () => {
+      if (!this.enabled || this.rdb === null) {
+        return;
+      }
+      try {
+        await OtpAccountStore.deduplicate(this.rdb);
+      } catch (e) {
+        console.error('[CloudSyncService.deduplicate]', e);
+      }
+      this.changeListeners.forEach((cb: ChangeListener) => {
+        cb();
+      });
     });
   }
 

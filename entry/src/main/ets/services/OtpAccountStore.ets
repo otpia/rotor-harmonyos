@@ -4,6 +4,8 @@ import { asset } from '@kit.AssetStoreKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import { OtpAccount, OtpType, defaultAccount } from '../model/OtpAccount';
+import { base32Normalize } from '../utils/Base32';
+import { accountKey, duplicateGroups, hasDuplicate } from './AccountDedup';
 
 // AGC 云空间的数据类型名必须与表名一致，只允许字母和数字且以字母开头
 export const ACCOUNT_TABLE = 'OtpAccount';
@@ -275,38 +277,166 @@ function toBucket(a: OtpAccount): relationalStore.ValuesBucket {
   };
 }
 
+function byId(id: string): relationalStore.RdbPredicates {
+  return new relationalStore.RdbPredicates(ACCOUNT_TABLE).equalTo('id', id);
+}
+
+function readAccounts(rs: relationalStore.ResultSet): OtpAccount[] {
+  try {
+    const out: OtpAccount[] = [];
+    while (rs.goToNextRow()) {
+      out.push(rowToAccount(rs));
+    }
+    return out;
+  } catch (e) {
+    throw new Error(String(e));
+  } finally {
+    try {
+      rs.close();
+    } catch (e) {
+      console.error('[OtpAccountStore.readAccounts] close', e);
+    }
+  }
+}
+
+// 在同一写事务内查重和写入，按本机入库顺序区分已有记录与云端新记录
+async function writeAccounts<T>(store: relationalStore.RdbStore,
+  write: (tx: relationalStore.Transaction, accounts: OtpAccount[]) => Promise<T>): Promise<T> {
+  let tx: relationalStore.Transaction | null = null;
+  try {
+    tx = await store.createTransaction({ transactionType: relationalStore.TransactionType.IMMEDIATE });
+    const accounts = readAccounts(await tx.querySql(`SELECT * FROM ${ACCOUNT_TABLE} ORDER BY rowid`));
+    const result = await write(tx, accounts);
+    await tx.commit();
+    return result;
+  } catch (e) {
+    if (tx !== null) {
+      try {
+        await tx.rollback();
+      } catch (re) {
+        console.error('[OtpAccountStore.writeAccounts] rollback', JSON.stringify(re));
+      }
+    }
+    throw new Error(String(e));
+  }
+}
+
+export class ImportResult {
+  imported: number = 0;
+  duplicates: number = 0;
+}
+
 export class OtpAccountStore {
   // 迁移完成后的数据库实例，端云同步与本类共用
   static store(ctx: common.Context): Promise<relationalStore.RdbStore> {
     return getStore(ctx);
   }
 
-  static async insert(ctx: common.Context, a: OtpAccount): Promise<void> {
+  static async insertNew(ctx: common.Context, candidates: OtpAccount[]): Promise<ImportResult> {
+    return writeAccounts(await getStore(ctx), async (tx: relationalStore.Transaction, accounts: OtpAccount[]) => {
+      const keys = new Set<string>();
+      let order = 0;
+      for (const a of accounts) {
+        keys.add(accountKey(a));
+        order = Math.max(order, a.orderIndex);
+      }
+      const result = new ImportResult();
+      const pending = new Map<string, OtpAccount>();
+      for (const a of candidates) {
+        const key = accountKey(a);
+        if (!key) {
+          continue;
+        }
+        const first = pending.get(key);
+        if (keys.has(key) || first) {
+          if (first && first.type === OtpType.HOTP) {
+            first.counter = Math.max(first.counter, a.counter);
+          }
+          result.duplicates++;
+          continue;
+        }
+        pending.set(key, a);
+      }
+      for (const a of pending.values()) {
+        a.id = util.generateRandomUUID(false);
+        a.secret = base32Normalize(a.secret);
+        a.orderIndex = ++order;
+        a.createdAt = Date.now();
+        a.updatedAt = a.createdAt;
+        if (await tx.insert(ACCOUNT_TABLE, toBucket(a)) < 0) {
+          throw new Error('Insert failed');
+        }
+        result.imported++;
+      }
+      return result;
+    });
+  }
+
+  static async edit(ctx: common.Context, account: OtpAccount): Promise<boolean> {
+    return writeAccounts(await getStore(ctx),
+      async (tx: relationalStore.Transaction, accounts: OtpAccount[]) => {
+        if (hasDuplicate(accounts, account)) {
+          return false;
+        }
+        account.updatedAt = Date.now();
+        if (await tx.update(toBucket(account), byId(account.id)) !== 1) {
+          throw new Error('Account no longer exists');
+        }
+        return true;
+      });
+  }
+
+  static async deduplicate(store: relationalStore.RdbStore, confirmed?: Set<string>): Promise<number> {
+    return writeAccounts(store, async (tx: relationalStore.Transaction, accounts: OtpAccount[]) => {
+      let count = 0;
+      for (const group of duplicateGroups(accounts)) {
+        if (confirmed && group.remove.some((id: string) => !confirmed.has(id))) {
+          continue;
+        }
+        const keep = group.keep;
+        const local = group.local;
+        if (keep.id !== local.id || keep.counter !== group.counter) {
+          const changes: relationalStore.ValuesBucket = {
+            'name': nullIfEmpty(local.name), 'note': nullIfEmpty(local.note), 'iconKey': local.iconKey,
+            'orderIndex': local.orderIndex, 'counter': group.counter, 'updatedAt': Date.now()
+          };
+          if (await tx.update(changes, byId(keep.id)) !== 1) {
+            throw new Error('Merge failed');
+          }
+        }
+        for (const id of group.remove) {
+          if (await tx.delete(byId(id)) !== 1) {
+            throw new Error('Duplicate removal failed');
+          }
+          count++;
+        }
+      }
+      return count;
+    });
+  }
+
+  static async updateOrder(ctx: common.Context, a: OtpAccount): Promise<void> {
     try {
       const s = await getStore(ctx);
-      await s.insert(ACCOUNT_TABLE, toBucket(a));
+      await s.update({ 'orderIndex': a.orderIndex, 'updatedAt': a.updatedAt }, byId(a.id));
     } catch (e) {
-      console.error('[OtpAccountStore.insert]', e);
+      throw new Error(String(e));
     }
   }
 
-  static async update(ctx: common.Context, a: OtpAccount): Promise<void> {
+  static async updateCounter(ctx: common.Context, a: OtpAccount): Promise<void> {
     try {
       const s = await getStore(ctx);
-      const pred = new relationalStore.RdbPredicates(ACCOUNT_TABLE);
-      pred.equalTo('id', a.id);
-      await s.update(toBucket(a), pred);
+      await s.update({ 'counter': a.counter, 'updatedAt': a.updatedAt }, byId(a.id));
     } catch (e) {
-      console.error('[OtpAccountStore.update]', e);
+      throw new Error(String(e));
     }
   }
 
   static async delete(ctx: common.Context, id: string): Promise<void> {
     try {
       const s = await getStore(ctx);
-      const pred = new relationalStore.RdbPredicates(ACCOUNT_TABLE);
-      pred.equalTo('id', id);
-      await s.delete(pred);
+      await s.delete(byId(id));
     } catch (e) {
       console.error('[OtpAccountStore.delete]', e);
     }
@@ -315,38 +445,9 @@ export class OtpAccountStore {
   static async listAll(ctx: common.Context): Promise<OtpAccount[]> {
     try {
       const s = await getStore(ctx);
-      const pred = new relationalStore.RdbPredicates(ACCOUNT_TABLE);
-      pred.orderByAsc('orderIndex');
-      const rs = await s.query(pred);
-      const out: OtpAccount[] = [];
-      while (rs.goToNextRow()) {
-        out.push(rowToAccount(rs));
-      }
-      rs.close();
-      return out;
+      return readAccounts(await s.querySql(`SELECT * FROM ${ACCOUNT_TABLE} ORDER BY orderIndex, rowid`));
     } catch (e) {
-      console.error('[OtpAccountStore.listAll]', e);
-      return [];
-    }
-  }
-
-  static async maxOrderIndex(ctx: common.Context): Promise<number> {
-    try {
-      const s = await getStore(ctx);
-      const rs = await s.querySql(`SELECT MAX(orderIndex) AS m FROM ${ACCOUNT_TABLE}`);
-      let m = 0;
-      if (rs.goToNextRow()) {
-        try {
-          m = rs.getLong(rs.getColumnIndex('m')) || 0;
-        } catch (e) {
-          console.error('[OtpAccountStore.maxOrderIndex] getLong failed', e);
-        }
-      }
-      rs.close();
-      return m;
-    } catch (e) {
-      console.error('[OtpAccountStore.maxOrderIndex]', e);
-      return 0;
+      throw new Error(String(e));
     }
   }
 }

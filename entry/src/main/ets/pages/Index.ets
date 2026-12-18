@@ -13,7 +13,8 @@ import {
   ScrollEffectType
 } from '@kit.UIDesignKit';
 import { OtpAccount, OtpType } from '../model/OtpAccount';
-import { OtpAccountStore } from '../services/OtpAccountStore';
+import { duplicateGroups, hasDuplicate } from '../services/AccountDedup';
+import { ImportResult, OtpAccountStore } from '../services/OtpAccountStore';
 import { totp, hotp, remainingSeconds } from '../services/OtpEngine';
 import { TickerService } from '../services/TickerService';
 import { CloudSyncService } from '../services/CloudSyncService';
@@ -25,7 +26,7 @@ import { PasswordSheet } from '../components/PasswordSheet';
 import { EditPage, EditParams } from './EditPage';
 import { ManagePage } from './ManagePage';
 import { AboutPage } from './AboutPage';
-import { SyncPage } from './SyncPage';
+import { SyncPage, SyncParams } from './SyncPage';
 
 interface CodeState {
   code: string;
@@ -87,12 +88,11 @@ struct Index {
   private unsubCloudData: (() => void) | null = null;
 
   aboutToAppear(): void {
-    this.refresh();
     this.unsubTick = TickerService.subscribe((now: number) => this.tick(now));
     this.unsubCloudData = CloudSyncService.onCloudDataChange(() => {
       this.refresh();
     });
-    CloudSyncService.init(this.ctx());
+    this.startup();
     // 软键盘弹出时压缩页面而不是整体上移，保证标题栏与悬浮栏都留在可视区
     try {
       this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
@@ -135,6 +135,34 @@ struct Index {
   }
 
   // ---------- 数据 ----------
+
+  private async startup(): Promise<void> {
+    try {
+      const init = CloudSyncService.init(this.ctx());
+      await this.refresh();
+      if (!(await init) || this.accounts.length > 0 || this.pathStack.size() > 0) {
+        return;
+      }
+      this.getUIContext().showAlertDialog({
+        title: $r('app.string.sync_prompt_title'),
+        message: $r('app.string.sync_prompt_message'),
+        systemMaterial: dialogMaterial(),
+        primaryButton: {
+          value: $r('app.string.btn_later'),
+          action: () => {
+          }
+        },
+        secondaryButton: {
+          value: $r('app.string.sync_now'),
+          action: () => {
+            this.goSync(true);
+          }
+        }
+      });
+    } catch (e) {
+      console.error('[Index.startup]', e);
+    }
+  }
 
   private async refresh(): Promise<void> {
     try {
@@ -190,7 +218,7 @@ struct Index {
       a.counter += 1;
       a.updatedAt = Date.now();
       const code = await hotp(sec, a.counter, a.digits, a.algorithm);
-      await OtpAccountStore.update(this.ctx(), a);
+      await OtpAccountStore.updateCounter(this.ctx(), a);
       const next: Record<string, CodeState> = {};
       for (const k of Object.keys(this.codes)) {
         next[k] = this.codes[k];
@@ -272,7 +300,7 @@ struct Index {
       const ctx = this.ctx();
       for (const a of arr) {
         try {
-          await OtpAccountStore.update(ctx, a);
+          await OtpAccountStore.updateOrder(ctx, a);
         } catch (e) {
           console.error('[Index.reorder.update]', e);
         }
@@ -318,6 +346,53 @@ struct Index {
     }
   }
 
+  private askDeduplicate(): void {
+    const ids = new Set<string>();
+    for (const group of duplicateGroups(this.accounts)) {
+      for (const id of group.remove) {
+        ids.add(id);
+      }
+    }
+    if (ids.size === 0) {
+      this.toast($r('app.string.toast_no_duplicates'));
+      return;
+    }
+    try {
+      this.getUIContext().showAlertDialog({
+        title: $r('app.string.menu_deduplicate'),
+        message: getString(this.ctx(), 'deduplicate_confirm', ids.size),
+        systemMaterial: dialogMaterial(),
+        primaryButton: {
+          value: $r('app.string.btn_cancel'),
+          action: () => {
+          }
+        },
+        secondaryButton: {
+          value: $r('app.string.btn_delete'),
+          fontColor: $r('sys.color.warning'),
+          action: () => {
+            this.deduplicate(ids);
+          }
+        }
+      });
+    } catch (e) {
+      console.error('[Index.askDeduplicate]', e);
+    }
+  }
+
+  private async deduplicate(ids: Set<string>): Promise<void> {
+    try {
+      const ctx = this.ctx();
+      const store = await OtpAccountStore.store(ctx);
+      const count = await OtpAccountStore.deduplicate(store, ids);
+      await this.refresh();
+      this.toast(count > 0 ? getString(ctx, 'toast_deleted_count', count) : $r('app.string.toast_no_duplicates'));
+    } catch (e) {
+      console.error('[Index.deduplicate]', e);
+      this.toast($r('app.string.toast_deduplicate_failed'));
+    }
+  }
+
   // ---------- 路由 ----------
 
   private onReturnHome(): void {
@@ -352,11 +427,15 @@ struct Index {
     const r: ScanResult = await scanQrCode(ctx);
     const parsed = r.parsed;
     if (r.kind === ScanResultKind.SINGLE && parsed !== null) {
-      const p: EditParams = { prefilled: parsed.account, prefilledSecret: parsed.secret };
+      parsed.account.secret = parsed.secret;
+      if (hasDuplicate(this.accounts, parsed.account)) {
+        this.toast($r('app.string.toast_duplicate_account'));
+        return;
+      }
+      const p: EditParams = { prefilled: parsed.account };
       this.pushEdit(p);
     } else if (r.kind === ScanResultKind.IMPORTED) {
-      this.toast(getString(ctx, 'toast_imported_count', r.importedCount));
-      this.refresh();
+      this.showImportResult(r.counts);
     } else if (r.kind === ScanResultKind.UNRECOGNIZED) {
       this.toast($r('app.string.toast_qr_unrecognized'));
     } else if (r.kind === ScanResultKind.NO_ACCOUNT) {
@@ -380,15 +459,26 @@ struct Index {
     }
   }
 
-  private goSync(): void {
+  private goSync(startSync: boolean = false): void {
     try {
-      this.pathStack.pushPathByName(ROUTE_SYNC, ROUTE_SYNC);
+      const params: SyncParams = { startSync: startSync };
+      this.pathStack.pushPathByName(ROUTE_SYNC, params);
     } catch (e) {
       console.error('[Index.goSync]', e);
     }
   }
 
   // ---------- 导入备份 ----------
+
+  private showImportResult(result: ImportResult): void {
+    const ctx = this.ctx();
+    if (result.duplicates > 0) {
+      this.toast(getString(ctx, 'toast_imported_skipped', result.imported, result.duplicates));
+    } else {
+      this.toast(getString(ctx, 'toast_imported_count', result.imported));
+    }
+    this.refresh();
+  }
 
   private async handleImport(): Promise<void> {
     try {
@@ -412,10 +502,9 @@ struct Index {
     }
     const ctx = this.ctx();
     try {
-      const count = await importBackup(ctx, this.pendingImportUri, password);
-      this.toast(getString(ctx, 'toast_imported_count', count));
+      const result = await importBackup(ctx, this.pendingImportUri, password);
       this.pendingImportUri = '';
-      this.refresh();
+      this.showImportResult(result);
     } catch (e) {
       console.error('[Index.runImport]', e);
       this.toast($r('app.string.toast_import_failed'));
@@ -487,6 +576,13 @@ struct Index {
       })
         .onClick(() => {
           this.goManage();
+        })
+      MenuItem({
+        symbolStartIcon: new SymbolGlyphModifier($r('sys.symbol.arrow_triangle_merge')),
+        content: $r('app.string.menu_deduplicate')
+      })
+        .onClick(() => {
+          this.askDeduplicate();
         })
       MenuItem({
         symbolStartIcon: new SymbolGlyphModifier($r('sys.symbol.icloud')),
@@ -694,7 +790,7 @@ struct Index {
             },
             edgeEffect: SwipeEdgeEffect.None
           })
-        }, (a: OtpAccount) => a.id)
+        }, (a: OtpAccount) => `${a.id}:${a.updatedAt}`)
           .onMove((from: number, to: number) => {
             this.reorder(from, to);
           }, {
@@ -723,7 +819,7 @@ struct Index {
     } else if (name === ROUTE_ABOUT) {
       AboutPage()
     } else if (name === ROUTE_SYNC) {
-      SyncPage()
+      SyncPage({ params: param as SyncParams })
     }
   }
 

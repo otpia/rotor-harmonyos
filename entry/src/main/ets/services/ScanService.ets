@@ -1,10 +1,9 @@
 import { scanCore, scanBarcode } from '@kit.ScanKit';
 import { common } from '@kit.AbilityKit';
-import { util } from '@kit.ArkTS';
+import { OtpAccount } from '../model/OtpAccount';
 import { parseOtpAuth, ParsedOtpAuth } from '../utils/OtpAuthUri';
 import { isMigrationUri, parseMigrationUri } from '../utils/MigrationUri';
-import { OtpAccountStore } from './OtpAccountStore';
-import { existingSecretSet } from './AccountDedup';
+import { ImportResult, OtpAccountStore } from './OtpAccountStore';
 
 export enum ScanResultKind {
   CANCELLED = 0,
@@ -19,7 +18,7 @@ export enum ScanResultKind {
 export class ScanResult {
   kind: ScanResultKind = ScanResultKind.CANCELLED;
   parsed: ParsedOtpAuth | null = null;
-  importedCount: number = 0;
+  counts: ImportResult = new ImportResult();
 }
 
 // 拉起 Scan Kit 默认界面扫码（相机由系统预授权），解析结果交给调用方处理
@@ -66,33 +65,16 @@ async function importMigration(ctx: common.UIAbilityContext, uri: string, result
     return result;
   }
   try {
-    const existingSet = await existingSecretSet(ctx);
-    let imported = 0;
-    let order = await OtpAccountStore.maxOrderIndex(ctx);
+    const accounts: OtpAccount[] = [];
     for (const item of items) {
-      if (existingSet.has(item.secret)) {
-        continue;
-      }
-      try {
-        const acct = item.account;
-        acct.id = util.generateRandomUUID(false);
-        acct.name = item.name;
-        acct.note = item.note;
-        order += 1;
-        acct.orderIndex = order;
-        const now = Date.now();
-        acct.createdAt = now;
-        acct.updatedAt = now;
-        acct.secret = item.secret;
-        await OtpAccountStore.insert(ctx, acct);
-        existingSet.add(item.secret);
-        imported += 1;
-      } catch (e) {
-        console.error('[ScanService.importMigration] insert failed', e);
-      }
+      const acct = item.account;
+      acct.name = item.name;
+      acct.note = item.note;
+      acct.secret = item.secret;
+      accounts.push(acct);
     }
+    result.counts = await OtpAccountStore.insertNew(ctx, accounts);
     result.kind = ScanResultKind.IMPORTED;
-    result.importedCount = imported;
   } catch (e) {
     console.error('[ScanService.importMigration]', e);
     result.kind = ScanResultKind.UNRECOGNIZED;

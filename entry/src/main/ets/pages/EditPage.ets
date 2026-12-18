@@ -1,5 +1,4 @@
 import { common } from '@kit.AbilityKit';
-import { util } from '@kit.ArkTS';
 import { uiMaterial } from '@kit.ArkUI';
 import { HdsNavDestination, hdsMaterial, ScrollEffectType } from '@kit.UIDesignKit';
 import { OtpAccount, OtpType, cloneAccount, defaultAccount } from '../model/OtpAccount';
@@ -12,7 +11,6 @@ import { IconPicker } from '../components/IconPicker';
 export interface EditParams {
   id?: string;
   prefilled?: OtpAccount;
-  prefilledSecret?: string;
 }
 
 const PERIODS: number[] = [15, 30, 60];
@@ -30,19 +28,15 @@ export struct EditPage {
   @State isEdit: boolean = false;
   @State advancedOpen: boolean = false;
   @State iconSheetOpen: boolean = false;
+  private saving: boolean = false;
   private scroller: Scroller = new Scroller();
 
   aboutToAppear(): void {
     const p = this.params;
-    if (p.id) {
-      this.isEdit = true;
-      if (p.prefilled) {
-        this.account = cloneAccount(p.prefilled);
-        this.secret = p.prefilled.secret;
-      }
-    } else if (p.prefilled) {
+    this.isEdit = !!p.id;
+    if (p.prefilled) {
       this.account = cloneAccount(p.prefilled);
-      this.secret = p.prefilledSecret || '';
+      this.secret = p.prefilled.secret;
     }
   }
 
@@ -62,6 +56,10 @@ export struct EditPage {
   }
 
   private async save(): Promise<void> {
+    if (this.saving) {
+      return;
+    }
+    this.saving = true;
     try {
       if (this.account.name.length === 0) {
         this.toast($r('app.string.name_required'));
@@ -72,22 +70,20 @@ export struct EditPage {
         return;
       }
       const ctx = this.ctx();
-      const now = Date.now();
-      if (!this.isEdit) {
-        this.account.id = util.generateRandomUUID(false);
-        this.account.createdAt = now;
-        this.account.orderIndex = (await OtpAccountStore.maxOrderIndex(ctx)) + 1;
-      }
-      this.account.updatedAt = now;
-      this.account.secret = base32Normalize(this.secret);
-      if (this.isEdit) {
-        await OtpAccountStore.update(ctx, this.account);
-      } else {
-        await OtpAccountStore.insert(ctx, this.account);
+      const account = cloneAccount(this.account);
+      account.secret = base32Normalize(this.secret);
+      const saved = this.isEdit ? await OtpAccountStore.edit(ctx, account) :
+        (await OtpAccountStore.insertNew(ctx, [account])).imported === 1;
+      if (!saved) {
+        this.toast($r('app.string.toast_duplicate_account'));
+        return;
       }
       this.pathStack.pop();
     } catch (e) {
       console.error('[EditPage.save]', e);
+      this.toast($r('app.string.toast_save_failed'));
+    } finally {
+      this.saving = false;
     }
   }
 
