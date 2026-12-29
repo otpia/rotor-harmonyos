@@ -25,11 +25,10 @@ export async function importBackup(ctx: common.UIAbilityContext, uri: string, pa
   let text = '';
   let f: fileIo.File | undefined;
   try {
-    f = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY);
-    const stat = fileIo.statSync(f.fd);
-    const size = stat.size;
+    f = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
+    const size: number = (await fileIo.stat(f.fd)).size;
     const buf = new ArrayBuffer(size);
-    fileIo.readSync(f.fd, buf);
+    await fileIo.read(f.fd, buf);
     text = util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(buf));
   } catch (e) {
     console.error('[BackupImporter.read]', e);
@@ -37,7 +36,7 @@ export async function importBackup(ctx: common.UIAbilityContext, uri: string, pa
   } finally {
     if (f) {
       try {
-        fileIo.closeSync(f);
+        await fileIo.close(f);
       } catch (_e) {
         // 关闭失败忽略
       }

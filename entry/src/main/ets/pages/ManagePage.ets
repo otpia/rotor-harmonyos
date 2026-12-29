@@ -234,11 +234,11 @@ export struct ManagePage {
       const bytes = enc.encodeInto(json);
       const buf = new ArrayBuffer(bytes.length);
       new Uint8Array(buf).set(bytes);
-      const f = fileIo.openSync(uris[0], fileIo.OpenMode.READ_WRITE);
+      const f: fileIo.File = await fileIo.open(uris[0], fileIo.OpenMode.READ_WRITE);
       try {
-        fileIo.writeSync(f.fd, buf);
+        await fileIo.write(f.fd, buf);
       } finally {
-        fileIo.closeSync(f);
+        await fileIo.close(f);
       }
       this.toast(getString(ctx, 'toast_exported_count', items.length));
       this.pathStack.pop();

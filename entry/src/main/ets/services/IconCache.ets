@@ -31,23 +31,23 @@ function exists(path: string): boolean {
   }
 }
 
-function readFile(uri: string, max: number): ArrayBuffer {
-  let fd = -1;
+async function readFile(uri: string, max: number): Promise<ArrayBuffer> {
+  let f: fileIo.File | undefined;
   try {
-    fd = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY).fd;
-    const size = fileIo.statSync(fd).size;
+    f = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
+    const size: number = (await fileIo.stat(f.fd)).size;
     if (size <= 0 || size > max) {
       throw new Error(`bad size ${size}`);
     }
     const data = new ArrayBuffer(size);
-    fileIo.readSync(fd, data);
+    await fileIo.read(f.fd, data);
     return data;
   } catch (e) {
     throw new Error(String(e));
   } finally {
-    if (fd >= 0) {
+    if (f) {
       try {
-        fileIo.closeSync(fd);
+        await fileIo.close(f);
       } catch (e) {
         console.error('[IconCache.readFile]', e);
       }
@@ -118,7 +118,7 @@ export class IconCache {
 
   // 把图库里选中的图片缩小后存入应用目录，返回写入 iconKey 的文件名
   static async importPhoto(ctx: common.Context, uri: string): Promise<string> {
-    const data = readFile(uri, MAX_PHOTO_BYTES);
+    const data: ArrayBuffer = await readFile(uri, MAX_PHOTO_BYTES);
     const name = `${util.generateRandomUUID(false)}.png`;
     writeFile(ctx, name, await toPng(data));
     return name;
